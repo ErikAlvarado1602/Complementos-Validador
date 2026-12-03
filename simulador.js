@@ -160,14 +160,14 @@ class ESP32Sim {
     this.cargas = 0; this.inicio = Date.now(); this.desconectado = false;
     this.evento = 'Encendido: relés apagados';
   }
-  autorizar(si) { this.autorizado = si; this.reles[this.canal - 1] = si ? 1 : 0; }
+  autorizar(si) { this.autorizado = si; this.reles = this.reles.map(() => si ? 1 : 0); }   // TODAS las salidas
   estado() {
     return { ok: true, maquina: this.maquina, version: 'sim-1.0', autorizado: this.autorizado, fin_carga: this.finPendiente,
       orden: this.orden, hule: this.hule, rele_autorizacion: this.canal, reles: [...this.reles], entrada_fin: false,
       cargas: this.cargas, rssi: -58, uptime_s: Math.floor((Date.now() - this.inicio) / 1000), evento: this.evento };
   }
   finCarga() {                                       // la entrada física
-    if (this.autorizado) { this.autorizar(false); this.finPendiente = true; this.cargas++; this.evento = 'Fin de carga: relé apagado, esperando al sistema'; }
+    if (this.autorizado) { this.autorizar(false); this.finPendiente = true; this.cargas++; this.evento = 'Fin de carga: salidas apagadas, esperando al sistema'; }
     else this.evento = 'Entrada de fin de carga activada sin autorización (ignorada)';
   }
   reiniciar() {                                      // simula corte de energía / reinicio
@@ -187,12 +187,10 @@ class ESP32Sim {
         if (req.headers['x-token'] !== (cfg.esp32 || {}).token) return json(401, { ok: false, error: 'token invalido' });
         if (u.pathname === '/autorizar') {
           if (this.finPendiente) return json(409, { ok: false, error: 'fin de carga pendiente de confirmar' });
-          if (this.autorizado) this.autorizar(false);
-          const r = +arg.get('rele'); this.canal = r >= 1 && r <= 6 ? r : 1;
           this.orden = +arg.get('orden') || 0; this.hule = (arg.get('hule') || '').slice(0, 20);
-          this.autorizar(true); this.evento = `Autorizado: orden ${this.orden}, hule ${this.hule}`;
+          this.autorizar(true); this.evento = `Autorizado: TODAS las salidas activas · orden ${this.orden}, hule ${this.hule}`;
         }
-        if (u.pathname === '/revocar' && this.autorizado) { this.autorizar(false); this.evento = 'Autorización retirada por el sistema'; }
+        if (u.pathname === '/revocar' && (this.autorizado || this.reles.some(Number))) { this.autorizar(false); this.evento = 'Proceso liberado: todas las salidas apagadas'; }
         if (u.pathname === '/ack_fin') { this.finPendiente = false; this.orden = 0; this.hule = ''; this.evento = 'Fin de carga registrado en el sistema'; }
         json(200, this.estado());
       });
@@ -230,7 +228,7 @@ button:hover{filter:brightness(1.15)}
 </style></head><body>
 <h1>🧪 Simulador de PLC — Validador de Surtido</h1>
 <div class="sub">Cada tarjeta es un PLC Q03UDV simulado. Señales: heartbeat ${DIR.heartbeat}, permiso ${DIR.permiso}, acuse ${DIR.acuse}, orden ${DIR.orden}, hule ${DIR.hule}.</div>
-<h2 style="font-size:16px;margin:18px 0 10px;color:#8b98a5">ESP32 con relés (autorización mantenida hasta fin de carga)</h2>
+<h2 style="font-size:16px;margin:18px 0 10px;color:#8b98a5">ESP32 con relés (todas las salidas activas hasta liberar la máquina en el sistema)</h2>
 <div class="grid" id="e"></div>
 <h2 style="font-size:16px;margin:22px 0 10px;color:#8b98a5">PLC Mitsubishi</h2>
 <div class="grid" id="g"></div>
@@ -272,7 +270,7 @@ async function cargarEsp(){
    </div>
    <div class="msg">\${p.evento}</div>
    <div class="row">
-     <button class="go" onclick="post('/esp/fin?m=\${p.maquina}')">⏹ ENTRADA FIN DE CARGA</button>
+     <button class="go" onclick="post('/esp/fin?m=\${p.maquina}')">⏹ Entrada fin de carga (opcional)</button>
      <button onclick="post('/esp/reinicio?m=\${p.maquina}')">⟲ Reiniciar ESP32</button>
      <button onclick="post('/esp/red?m=\${p.maquina}')">\${p.desconectado?'🔌 Reconectar':'✂ Cortar red'}</button>
    </div></div>\`).join('');

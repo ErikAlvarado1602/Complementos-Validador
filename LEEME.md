@@ -1,10 +1,12 @@
-# Servicio puente Validador ⇄ ESP32 (relé) / PLC Mitsubishi
+# Servicio puente Validador ⇄ ESP32 (relés) / PLC Mitsubishi
 
-> **Desde la versión con ESP32:** cada máquina puede usar **ESP32 con relé** (Wi-Fi, ver la carpeta `validador-esp32`) o **PLC Mitsubishi** (MC Protocol, descrito abajo). El tipo se elige en ⚙ Máquinas → *Control de la máquina*.
+> **Desde la versión con ESP32:** cada máquina tiene **su propio ESP32 con relés** (Wi-Fi, ver la carpeta `firmware`) o un **PLC Mitsubishi** (MC Protocol, descrito abajo). El tipo se elige en ⚙ Máquinas → *Control de la máquina*.
 >
-> **Con ESP32:** al verificar en la máquina, el puente llama a `/autorizar` y el relé se queda activo (estado **CONFIRMADO**). Cuando el ESP32 reporta fin de carga, la máquina vuelve a espera (**FINALIZADO**) y el puente responde con `/ack_fin`. Si el ESP32 se reinició y el relé quedó apagado, la autorización se cancela. Si un relé está activo sin autorización en el sistema, el puente lo apaga con `/revocar`. El token va en `config.json` → `esp32.token`, igual que `TOKEN` en el firmware.
+> **Con ESP32:** al verificar en la máquina (última etiqueta escaneada), el puente llama a `/autorizar` y se activan **todas las salidas** del ESP32, que se quedan activas (estado **CONFIRMADO**). Cuando el proceso termina, el operador **libera la máquina** en el tablero (botón **🔓 Liberar**, con confirmación). El permiso pasa a **FINALIZADO** y en ≤1 s el puente apaga **todas las salidas** con `/revocar`. Si el ESP32 se reinició y las salidas quedaron apagadas, la autorización se cancela. La entrada física de fin de carga es opcional (`USAR_ENTRADA_FIN_CARGA` en el firmware). El token va en `config.json` → `esp32.token`, igual que `TOKEN` en el firmware.
 >
-> El **simulador** también simula 2 ESP32 (STI-91 en el puerto 8101 y STI-92 en el 8102). Tiene un botón **⏹ ENTRADA FIN DE CARGA**, otro para reiniciar el ESP32 y otro para cortar la red. Para probarlos, en ⚙ Máquinas pon IP `127.0.0.1` y el puerto correspondiente.
+> **Base de datos:** importa `sql/11_liberacion_manual.sql`. Ese script le da a `puente_esp` el permiso para registrar el fin de carga.
+>
+> El **simulador** también simula 2 ESP32 (STI-91 en el puerto 8101 y STI-92 en el 8102). Tiene un botón de entrada de fin de carga (opcional), otro para reiniciar el ESP32 y otro para cortar la red. Para probarlos, en ⚙ Máquinas pon IP `127.0.0.1` y el puerto correspondiente.
 
 Este servicio pasa el **permiso de arranque** del sistema a cada máquina. Primero el operador verifica en la máquina, con la tableta, que el hule es el correcto. Después el puente le avisa al PLC (Q03UDVCPU) con MC Protocol 3E por Ethernet.
 

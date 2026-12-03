@@ -1,15 +1,27 @@
 {
   "name": "validador-puente-plc",
   "version": "1.0.0",
-  "description": "Servicio puente entre el Validador de Surtido y los PLC Mitsubishi (MC Protocol 3E)",
-  "main": "puente.js",
   "private": true,
+  "description": "Servicio puente entre el Validador de Surtido y los PLC Mitsubishi (MC Protocol 3E)",
+  "homepage": "https://github.com/ErikAlvarado1602/Complementos-Validador#readme",
+  "bugs": {
+    "url": "https://github.com/ErikAlvarado1602/Complementos-Validador/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ErikAlvarado1602/Complementos-Validador.git"
+  },
+  "type": "commonjs",
+  "main": "puente.js",
   "scripts": {
     "puente": "node puente.js",
     "simulador": "node simulador.js"
   },
-  "engines": { "node": ">=18" },
   "dependencies": {
-    "mysql2": "^3.11.0"
+    "mysql2": "^3.11.0",
+    "node": "^26.14.0"
+  },
+  "engines": {
+    "node": ">=18"
   }
 }

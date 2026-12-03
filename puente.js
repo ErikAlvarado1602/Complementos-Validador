@@ -1,15 +1,17 @@
 // =====================================================================
 //  SERVICIO PUENTE  Validador de Surtido  ⇄  controles de máquina
-//    · ESP32 con relevador (HTTP en Wi-Fi)          → ver atenderESP32()
+//    · ESP32 con relevadores (HTTP en Wi-Fi)        → ver atenderESP32()
 //    · PLC Mitsubishi (MC Protocol 3E por Ethernet) → ver atenderMaquina()
 //
-//  ESP32, cada ciclo (1 s):
-//    1. Lee /estado. Si el ESP32 reporta FIN DE CARGA → la máquina regresa a espera
-//       (orden SIN SURTIR, +1 carga) y se confirma al ESP32 con /ack_fin.
-//    2. Permiso PENDIENTE → /autorizar (el relé se activa y se queda activo) → CONFIRMADO.
-//    3. Si el sistema cree que hay carga activa pero el relé está apagado (el ESP32 se
-//       reinició o perdió energía) → la autorización se cancela y hay que volver a verificar.
-//    4. Si el relé está activo y el sistema no tiene autorización vigente → /revocar.
+//  ESP32 (uno por máquina), cada ciclo (1 s):
+//    1. Lee /estado. Si el ESP32 reporta FIN DE CARGA (entrada física, opcional) y la
+//       autorización de esa orden sigue abierta → la máquina regresa a espera.
+//       Siempre se confirma al ESP32 con /ack_fin.
+//    2. Permiso PENDIENTE → /autorizar: se activan TODAS las salidas y se quedan activas → CONFIRMADO.
+//    3. Si el sistema cree que hay proceso activo pero las salidas están apagadas (el ESP32
+//       se reinició o perdió energía) → la autorización se cancela y hay que volver a verificar.
+//    4. Si hay salidas activas sin autorización vigente (la máquina se LIBERÓ desde el
+//       tablero con 🔓 Liberar, o se canceló) → /revocar apaga TODAS las salidas.
 //
 //  PLC, cada ciclo (1 s), por cada máquina con "Comunicación PLC activa":
 //    1. Escribe el HEARTBEAT (contador) → el PLC retira el permiso si deja de cambiar.
@@ -69,7 +71,10 @@ function plcDe(m) {
   return c;
 }
 
-// ---------- ESP32 con relevador ----------
+// ---------- ESP32 con relevadores ----------
+// Cada máquina tiene su propio ESP32. Al autorizar se activan TODAS sus salidas (relés)
+// y se quedan activas hasta que el proceso se libera desde el sistema (botón 🔓 Liberar)
+// o, si se configura en el firmware, con la entrada física de fin de carga.
 const ESP = cfg.esp32 || {};
 async function esp32(m, ruta, datos) {
   const url = `http://${m.plc_ip}:${m.plc_puerto || 80}${ruta}`;
@@ -86,6 +91,14 @@ async function esp32(m, ruta, datos) {
   if (r.status === 401) throw new Error('El ESP32 rechazó el token (revisa esp32.token en config.json y TOKEN en el firmware)');
   return { status: r.status, ...j };
 }
+const algunaSalida = st => !!st.autorizado || (Array.isArray(st.reles) && st.reles.some(Number));
+async function llamarSP(sql, params) {
+  try { return await q(sql, params); }
+  catch (e) {
+    if (/denied/i.test(e.message)) throw new Error(`La base de datos negó el permiso (${e.message}). Importa sql/11_liberacion_manual.sql`);
+    throw e;
+  }
+}
 
 async function atenderESP32(m) {
   const c = conexiones.get(m.id) || { ok: null };
@@ -94,45 +107,57 @@ async function atenderESP32(m) {
   try {
     let st = await esp32(m, '/estado');
 
-    // 1) Fin de carga reportado por la entrada física del ESP32
-    if (st.fin_carga) {
-      const [r] = await q(`CALL sp_reiniciar_maquina(?, ?, ?)`, [m.id, 'PUENTE-ESP32', 'entrada de fin de carga del ESP32']);
-      st = await esp32(m, '/ack_fin', { ok: 1 });
-      const res = r && r[0];
-      log(res && res.resultado === 'REINICIADA'
-        ? `↺ ${m.id}: fin de carga ${res.carga} (ESP32) → máquina EN ESPERA de nuevo surtido`
-        : `↺ ${m.id}: fin de carga recibido del ESP32 (no había orden surtida en el plan activo)`);
-    }
-
-    // 2) Autorización vigente en el sistema
-    [perm] = await q(`SELECT id, folio, orden_id, hule_id, estado FROM permisos_plc
+    // Autorización vigente en el sistema
+    const vigente = async () => (await q(`SELECT id, folio, orden_id, hule_id, estado FROM permisos_plc
                       WHERE maquina_id = ? AND ((estado IN ('PENDIENTE','ENVIADO') AND expira_en > NOW())
                                                 OR (estado = 'CONFIRMADO' AND cerrado_en IS NULL))
-                      ORDER BY id DESC LIMIT 1`, [m.id]);
+                      ORDER BY id DESC LIMIT 1`, [m.id]))[0] || null;
+    perm = await vigente();
+
+    // 1) Fin de carga reportado por la entrada física del ESP32 (opcional en el firmware).
+    //    Solo se procesa si sigue abierta la autorización de ESA orden; si ya se cerró
+    //    (p. ej. se liberó a mano o el /ack_fin anterior se perdió) solo se confirma al ESP32,
+    //    para no reiniciar por error una orden surtida de nuevo.
+    if (st.fin_carga) {
+      if (perm && perm.estado === 'CONFIRMADO' && (!st.orden || +st.orden === +perm.orden_id)) {
+        const [r] = await llamarSP(`CALL sp_reiniciar_maquina(?, ?, ?)`, [m.id, 'PUENTE-ESP32', 'entrada de fin de carga del ESP32']);
+        const res = r && r[0];
+        log(res && res.resultado === 'REINICIADA'
+          ? `↺ ${m.id}: fin de carga ${res.carga} (ESP32) → máquina EN ESPERA de nuevo surtido`
+          : `↺ ${m.id}: fin de carga recibido del ESP32 (no había orden surtida en el plan activo)`);
+        perm = await vigente();
+      } else {
+        log(`↺ ${m.id}: fin de carga del ESP32 sin autorización abierta (ya procesado o liberado) → solo se confirma`);
+      }
+      st = await esp32(m, '/ack_fin', { ok: 1 });
+    }
 
     if (perm && perm.estado !== 'CONFIRMADO') {
-      const r = await esp32(m, '/autorizar', { orden: perm.orden_id, hule: perm.hule_id, rele: m.rele_canal || 1 });
+      // 2) Autorización nueva → activar TODAS las salidas
+      const r = await esp32(m, '/autorizar', { orden: perm.orden_id, hule: perm.hule_id });
       if (r.autorizado) {
         await q(`UPDATE permisos_plc SET estado = 'CONFIRMADO', enviado_en = NOW(3), confirmado_en = NOW(3), ultimo_error = NULL
                  WHERE id = ? AND estado IN ('PENDIENTE','ENVIADO')`, [perm.id]);
-        await evento('PERMISO_PLC', perm.folio, m.id, `Relé ${r.rele_autorizacion} activado en el ESP32 (orden ${perm.orden_id}, hule ${perm.hule_id})`);
-        log(`▶ ${m.id}: relé de autorización ACTIVADO (orden ${perm.orden_id}, hule ${perm.hule_id})`);
+        const n = Array.isArray(r.reles) ? r.reles.filter(Number).length : '?';
+        await evento('PERMISO_PLC', perm.folio, m.id, `Salidas del ESP32 activadas (${n} relés · orden ${perm.orden_id}, hule ${perm.hule_id})`);
+        log(`▶ ${m.id}: TODAS las salidas ACTIVADAS (${n} relés · orden ${perm.orden_id}, hule ${perm.hule_id})`);
       } else if (r.status === 409) {
         throw new Error('El ESP32 tiene un fin de carga sin confirmar');
       } else {
-        throw new Error(r.error || 'El ESP32 no activó el relé');
+        throw new Error(r.error || 'El ESP32 no activó las salidas');
       }
       st = r;
     } else if (perm && !st.autorizado) {
-      // el sistema cree que hay carga activa, pero el relé está apagado (reinicio / sin energía)
+      // 3) El sistema cree que hay proceso activo, pero el ESP32 tiene las salidas apagadas (reinicio / sin energía)
       await q(`UPDATE permisos_plc SET estado = 'CANCELADO', cerrado_en = NOW(3),
-               ultimo_error = 'El ESP32 apagó el relé (reinicio o falta de energía). Vuelve a verificar en la máquina.'
+               ultimo_error = 'El ESP32 apagó las salidas (reinicio o falta de energía). Vuelve a verificar en la máquina.'
                WHERE id = ?`, [perm.id]);
       await evento('PERMISO_PLC', perm.folio, m.id, 'Autorización cancelada: el ESP32 se reinició o perdió energía');
-      log(`⚠ ${m.id}: el relé estaba apagado (¿reinicio del ESP32?) → autorización cancelada`);
-    } else if (!perm && st.autorizado) {
+      log(`⚠ ${m.id}: las salidas estaban apagadas (¿reinicio del ESP32?) → autorización cancelada`);
+    } else if (!perm && algunaSalida(st)) {
+      // 4) Salidas activas sin autorización vigente (proceso liberado / cancelado) → apagar todas
       st = await esp32(m, '/revocar', { ok: 1 });
-      log(`■ ${m.id}: relé apagado (no hay autorización vigente en el sistema)`);
+      log(`■ ${m.id}: TODAS las salidas apagadas (no hay autorización vigente: proceso liberado o cancelado)`);
     }
 
     if (c.ok !== true) log(`✓ ${m.id}: comunicación OK con ESP32 ${m.plc_ip}`);
@@ -186,7 +211,7 @@ async function atenderMaquina(m) {
     if (DIR.fin_carga) {
       const [fin] = await plc.leerBits(DIR.fin_carga, 1);
       if (fin) {
-        const [r] = await q(`CALL sp_reiniciar_maquina(?, ?, ?)`, [m.id, 'PUENTE-PLC', 'señal ' + DIR.fin_carga]);
+        const [r] = await llamarSP(`CALL sp_reiniciar_maquina(?, ?, ?)`, [m.id, 'PUENTE-PLC', 'señal ' + DIR.fin_carga]);
         await plc.escribirBits(DIR.permiso, [0]);
         await plc.escribirBits(DIR.fin_carga, [0]);
         const res = r && r[0];
@@ -260,7 +285,7 @@ async function apagarTodo() {
 }
 
 async function main() {
-  console.log('Servicio puente Validador ⇄ ESP32 (relé) / PLC Mitsubishi (MC Protocol 3E)');
+  console.log('Servicio puente Validador ⇄ ESP32 (relés) / PLC Mitsubishi (MC Protocol 3E)');
   db = mysql.createPool({ ...cfg.db, waitForConnections: true, connectionLimit: 4, timezone: 'local', dateStrings: true });
   await q('SELECT 1');
   log('✓ Conectado a la base de datos', cfg.db.database);
