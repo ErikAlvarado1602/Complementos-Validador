@@ -1,0 +1,51 @@
+{
+  "_comentario": "Configuración del servicio puente y del simulador. Las IPs/puertos de cada PLC se capturan en la pantalla Máquinas del sistema.",
+
+  "db": {
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "puente_esp",
+    "password": "puente_esp",
+    "database": "validador_surtido"
+  },
+
+  "ciclo_ms": 1000,
+
+  "_esp32": "Máquinas con control ESP32 (relé). El token debe ser igual a TOKEN en el firmware.",
+  "esp32": {
+    "token": "1",
+    "timeout_ms": 2000
+  },
+  "timeout_ms": 2000,
+
+  "_direcciones": "Deben coincidir con el programa del PLC. Usar un rango libre que el programa actual NO use.",
+  "direcciones": {
+    "heartbeat": "D1000",
+    "orden": "D1001",
+    "hule": "D1003",
+    "hule_palabras": 5,
+    "permiso": "M1000",
+    "acuse": "M1001",
+    "fin_carga": "M1002"
+  },
+
+  "_lecturas": "Datos opcionales que se leen del PLC en cada ciclo y se muestran en el sistema.",
+  "lecturas": [
+    { "nombre": "ciclos", "dir": "D1020" },
+    { "nombre": "en_ciclo", "dir": "D1021" }
+  ],
+
+  "simulador": {
+    "http_puerto": 8090,
+    "segundos_watchdog": 5,
+    "plcs": [
+      { "maquina": "STI-90", "puerto": 5002 },
+      { "maquina": "STI-91", "puerto": 5003 },
+      { "maquina": "STI-97", "puerto": 5004 }
+    ],
+    "esp32": [
+      { "maquina": "STI-91", "puerto": 8101 },
+      { "maquina": "STI-92", "puerto": 8102 }
+    ]
+  }
+}
